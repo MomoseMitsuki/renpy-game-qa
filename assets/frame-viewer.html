@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>转场逐帧对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f3;color:#1b3635;font:14px/1.55 "Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1520px,100%);padding:clamp(12px,2.3vw,34px);margin:auto}
+header,.row,figcaption,.actions,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,figcaption,.bar{justify-content:space-between}
+h1{font-size:clamp(18px,2vw,25px);line-height:1.4;margin:0}
+#scene{font-size:14px;font-weight:500;color:#46635e;overflow-wrap:anywhere}
+small,#help{color:#58706b;font-size:13px}
+button,input{font:inherit;color:inherit}
+button{border:1px solid #c9d5d0;background:#fff;border-radius:7px;cursor:pointer;padding:7px 14px}
+button:not(:disabled):hover{border-color:#12685d;box-shadow:0 1px 4px #13463915}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid #96c6b7;outline-offset:2px}
+.strong,[aria-pressed=true]{background:#11695c;border-color:#11695c;color:white}
+#diff[aria-pressed=true]{background:#ad472b;border-color:#ad472b}
+#pending[aria-pressed=true]{background:#8a6320;border-color:#8a6320}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
+figure{margin:0;background:#fff;border:1px solid #dce4df;border-radius:11px;overflow:hidden}
+figcaption{padding:10px 14px;gap:5px}
+figcaption b:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#127968;margin-right:8px}
+figure+figure b:before{background:#536eac}
+.view{aspect-ratio:16/9;background:#121d20;display:grid;place-items:center;position:relative}
+.view img{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+.view span{color:#d3deda;padding:12px}
+section{padding:16px;border-radius:11px;background:#fff;border:1px solid #dce4df}
+#time{font-weight:600;color:#11695c}
+#seek{display:block;width:100%;margin:13px 0 10px;accent-color:#11695c;cursor:pointer}
+#meter{width:116px;height:7px;accent-color:#11695c}
+#judge{border-top:1px solid #e0e7e3;margin-top:15px;padding-top:14px}
+.actions{gap:8px}
+#memo{width:100%;min-width:120px;border:1px solid #cad9d2;border-radius:7px;padding:8px 12px;background:#f8faf9}
+.noteBox{flex:1;min-width:min(100%,210px)}
+#note{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;color:#465e5a}
+#state{font-size:13px;color:#59716a}
+#state.error{color:#a23e22}
+[hidden]{display:none!important}
+@media(max-width:740px){.pair{grid-template-columns:1fr;gap:10px;margin:12px 0}section{padding:12px}button{padding:6px 10px}figcaption{padding:7px 10px}.bar,.row{gap:7px}.actions{gap:6px}#meter{width:80px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="row"><h1>转场逐帧对照</h1><span id="scene"></span></div>
+ <div class="row" id="progress"><progress id="meter" value="0" max="1"></progress><b id="count"></b><button id="save" class="strong">导出 CSV</button></div>
+</header>
+<div class="pair">
+ <figure><figcaption><b>原版</b><small id="metaL"></small></figcaption><div class="view" id="left" aria-label="原版画面"></div></figure>
+ <figure><figcaption><b>移植版</b><small id="metaR"></small></figcaption><div class="view" id="right" aria-label="移植版画面"></div></figure>
+</div>
+<section>
+ <div class="bar"><div class="row"><b id="pos"></b><span id="time"></span></div><span id="state" role="status" aria-live="polite"></span></div>
+ <input id="seek" type="range" min="0" step="1" value="0" aria-label="选择对照行">
+ <div class="bar">
+  <div class="row"><button id="prev">← 上一帧</button><button id="next">下一帧 →</button><button id="zero">回到触发点</button></div>
+  <span id="help">按 ← → 逐帧查看，时间以触发点为零</span>
+ </div>
+ <div id="judge">
+  <div class="actions">
+   <b>本行结论</b>
+   <button id="same" aria-pressed="false" disabled>一致</button>
+   <button id="diff" aria-pressed="false" disabled>有差异</button>
+   <button id="pending" aria-pressed="false" disabled>待核实</button>
+   <button id="clear" disabled>清除</button>
+   <label class="noteBox"><input id="memo" disabled type="text" maxlength="240" autocomplete="off" placeholder="本行说明（可选）" aria-label="本行说明"></label>
+  </div>
+  <small>仅“一致”和“有差异”计入已核。关闭或刷新前请导出记录。</small>
+ </div>
+ <p id="note" hidden></p>
+</section>
+</main>
+<script>
+"use strict";
+const spec=__QA_DATA__;
+const el=id=>document.getElementById(id);
+const frames=spec.frames,n=frames.length,ro=!!spec.readOnly;
+const answers=frames.map(()=>["",""]);
+const buttons=["same","diff","pending"].map(el);
+const controls=[...buttons,el("clear"),el("memo")];
+let index=0,version=0,ready=false;
+el("scene").textContent=String(spec.scene??"");
+el("judge").hidden=el("progress").hidden=ro;
+if(spec.note){el("note").textContent=String(spec.note);el("note").hidden=false}
+el("meter").max=Math.max(1,n);
+el("seek").max=Math.max(0,n-1);
+function tally(){
+ const checked=answers.filter(a=>a[0]==="一致"||a[0]==="有差异").length;
+ const pending=answers.filter(a=>a[0]==="待核实").length;
+ el("meter").value=checked;
+ el("count").textContent="已核 "+checked+" / "+n+"　待核实 "+pending;
+}
+function mark(label){
+ if(ro||!ready)return;
+ answers[index][0]=label;
+ buttons.forEach(b=>b.setAttribute("aria-pressed",String(b.textContent===label)));
+ tally();
+}
+function localImage(path){
+ if(typeof path!=="string"||!path.trim())return false;
+ if(/^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,/i.test(path))return true;
+ if(/^[a-z][a-z0-9+.-]*:|^[\\/]|[\x00-\x1F]/i.test(path))return false;
+ try{const url=new URL(path,location.href);return url.protocol===location.protocol&&url.host===location.host}catch{return false}
+}
+function loadPic(box,path,alt,key){
+ const status=document.createElement("span");
+ status.textContent="正在加载…";box.replaceChildren(status);
+ return new Promise(resolve=>{
+  function fail(){if(version===key)status.textContent="画面加载失败";resolve(false)}
+  if(!localImage(path)){fail();return}
+  const img=new Image();
+  img.alt=alt;
+  img.onerror=fail;
+  img.onload=()=>{
+   if(version!==key){resolve(false);return}
+   if(!img.naturalWidth||!img.naturalHeight){fail();return}
+   box.replaceChildren(img);resolve(true);
+  };
+  img.src=path;
+ });
+}
+function show(i){
+ if(!n)return;
+ index=Math.min(n-1,Math.max(0,i));
+ const key=++version, row=frames[index];
+ ready=false;
+ controls.forEach(b=>b.disabled=true);
+ el("seek").value=index;
+ el("prev").disabled=index===0;
+ el("next").disabled=index===n-1;
+ el("pos").textContent="第 "+row[0]+" 行 / "+n;
+ el("time").textContent=(Number(row[1])>0?"+":"")+row[1]+" ms";
+ el("metaL").textContent="第 "+row[2]+" 帧　"+row[3]+" ms";
+ el("metaR").textContent="第 "+row[4]+" 帧　"+row[5]+" ms";
+ el("memo").value=answers[index][1];
+ buttons.forEach(b=>b.setAttribute("aria-pressed",String(b.textContent===answers[index][0])));
+ el("state").className="";el("state").textContent="等待两侧画面";
+ Promise.all([loadPic(el("left"),spec.left[index],"原版第 "+row[2]+" 帧",key),loadPic(el("right"),spec.right[index],"移植版第 "+row[4]+" 帧",key)]).then(ok=>{
+  if(key!==version)return;
+  ready=ok.every(Boolean);
+  controls.forEach(b=>b.disabled=ro||!ready);
+  el("state").className=ready?"":"error";
+  el("state").textContent=ready?"两侧画面已加载":(ro?"画面加载不全":"画面加载不全，本行不能标记");
+  if(!ready){answers[index][0]="";buttons.forEach(b=>b.setAttribute("aria-pressed","false"));tally()}
+ });
+}
+el("prev").onclick=()=>show(index-1);
+el("next").onclick=()=>show(index+1);
+el("seek").oninput=e=>show(Number(e.target.value));
+el("zero").onclick=()=>show(frames.reduce((best,row,i)=>Math.abs(Number(row[1]))<Math.abs(Number(frames[best][1]))?i:best,0));
+document.addEventListener("keydown",e=>{
+ if(e.target===el("memo")||e.ctrlKey||e.metaKey||e.altKey||!["ArrowLeft","ArrowRight"].includes(e.key))return;
+ e.preventDefault();show(index+(e.key==="ArrowLeft"?-1:1));
+});
+buttons.forEach(b=>b.onclick=()=>mark(b.textContent));
+el("clear").onclick=()=>{if(!ro&&ready){mark("");el("memo").value=answers[index][1]=""}};
+el("memo").oninput=e=>{if(ready&&!ro)answers[index][1]=e.target.value};
+el("save").onclick=()=>{
+ if(ro)return;
+ const quote=x=>'"'+String(x??"").replace(/"/g,'""')+'"';
+ const rows=[spec.heads,...frames.map((f,i)=>[...f.slice(0,6),...answers[i]])];
+ const csv="\uFEFF"+rows.map(row=>row.map(quote).join(",")).join("\r\n")+"\r\n";
+ const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");a.href=url;a.download="frames.csv";document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),3000);
+};
+tally();
+if(n)show(0);else{el("state").textContent="没有可对照的帧";["prev","next","seek","zero","save"].forEach(id=>el(id).disabled=true)}
+</script>
+</body></html>

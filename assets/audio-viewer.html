@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>原音对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f3;color:#193835;font:14px/1.65 "Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:clamp(14px,3vw,36px)}
+h1{font-size:clamp(21px,3vw,29px);font-weight:650;margin:0 0 5px;overflow-wrap:anywhere}
+p{margin:0 0 17px;color:#536966;white-space:pre-wrap;overflow-wrap:anywhere}
+section{background:white;border:1px solid #dae4df;border-radius:13px;overflow:hidden}
+.bar,.row,.caption,.legend,.readout{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.bar,.caption,.legend{justify-content:space-between}
+.bar{padding:15px 19px;background:#fafbf9;border-bottom:1px solid #e1e9e5}
+button{background:#fff;color:#1d3f3b;font:inherit;font-weight:600;border:1px solid #c9d8d3;border-radius:7px;padding:7px 14px;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid #97c7bc;outline-offset:2px}
+button:not(:disabled):hover{border-color:#17675d}
+#play,#a[aria-pressed=true]{color:white;background:#116b60;border-color:#116b60}
+#b[aria-pressed=true]{color:white;background:#50629d;border-color:#50629d}
+output{font-size:21px;font-weight:650}
+figure{margin:0;padding:12px 17px 6px;border-bottom:1px solid #edf1ee}
+.caption{margin:0 0 6px;gap:4px}
+.caption strong{font-size:16px;color:var(--ink);overflow-wrap:anywhere}
+small,.legend,footer,#status{font-size:13px;color:#57716e}
+.readout{font-size:13px;gap:12px}
+.readout b{color:var(--ink)}
+canvas{display:block;width:100%;height:clamp(135px,20vh,201px);cursor:crosshair;touch-action:none}
+.scrub{padding:4px 35px 4px 67px}
+input{width:100%;margin:0;accent-color:#285f57;cursor:pointer}
+.legend{padding:6px 19px 14px}
+.swatch{display:inline-block;width:15px;height:9px;background:#27756d;margin:0 5px 0 3px}
+.light{background:#a9cbc5}.zero{width:2px;height:12px;background:#aa522a}
+footer{margin-top:12px}
+@media(max-width:700px){figure{padding:10px 7px 5px}.bar{padding:12px}.scrub{padding:5px 25px 4px 57px}button{padding:6px 9px}output{font-size:18px}.legend{padding:7px 10px}.caption small{width:100%}}
+</style>
+</head>
+<body>
+<main>
+<h1 id="title"></h1>
+<p id="note"></p>
+<section>
+<div class="bar">
+ <div class="row"><button id="play" disabled>播放</button><button id="a" aria-pressed="true"></button><button id="b" aria-pressed="false"></button><button id="back">回到触发前</button></div>
+ <div class="row"><span id="status" role="status"></span><output id="time"></output></div>
+</div>
+<div id="plots"></div>
+<div class="scrub"><input type="range" step="1" id="seek" aria-label="两轨共同时间位置"></div>
+<div class="legend"><div><span class="swatch"></span>均方根 RMS　<span class="swatch light"></span>峰值　<span class="swatch zero"></span>触发点</div><span>点击或拖动任一图定位，切换 A / B 同位置试听</span></div>
+</section>
+<footer>纵轴为 dBFS，数值对应光标所在时间段。两轨使用同一刻度，原音未在此页面调整增益。曲线仅辅助定位，仍需试听并核对触发、内容与时序，不能仅凭曲线判定通过。</footer>
+</main>
+<script>
+"use strict";
+const spec=__QA_AUDIO__;
+const id=x=>document.getElementById(x),start=Number(spec.start),end=Number(spec.end),span=end-start;
+const tracks=spec.tracks,colors=["#116b60","#50629d"],palettes=["#afd5ce","#bdc8e6"],buttons=[id("a"),id("b")];
+const clamp=x=>Math.max(start,Math.min(end,x));
+const stamp=x=>(Math.round(x)>0?"+":"")+Math.round(x)+" ms";
+const db=x=>Number.isFinite(x)?(x<=-120?"≤ −120":x.toFixed(1)):"—";
+let pos=start,active=0,playing=false,version=0,frame=0,drag=null;
+const views=[],seek=id("seek"),play=id("play");
+id("title").textContent=document.title=spec.title||"原音对照";
+id("note").textContent=spec.note||"";
+seek.min=start;seek.max=end;seek.value=start;
+function add(parent,tag,cls,text){
+ const e=document.createElement(tag);e.className=cls||"";e.textContent=text||"";parent.appendChild(e);return e;
+}
+function paint(v,i){
+ const c=v.canvas,w=c.clientWidth,h=c.clientHeight,d=window.devicePixelRatio||1;
+ if(w<70||h<60)return;
+ const pw=Math.round(w*d),ph=Math.round(h*d);
+ if(c.width!==pw||c.height!==ph){c.width=pw;c.height=ph}
+ const ctx=c.getContext("2d");ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,w,h);
+ const x0=50,x1=w-18,y0=13,y1=h-26,area=x1-x0;
+ const x=t=>x0+(t-start)/span*area,y=a=>y0+(y1-y0)*Math.max(0,Math.min(1,-a/120));
+ ctx.font='11px system-ui,sans-serif';ctx.textBaseline="middle";ctx.textAlign="right";
+ ctx.fillStyle="#f7faf8";ctx.fillRect(x0,y0,area,y1-y0);
+ function line(a,b,c,e,col){ctx.strokeStyle=col;ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,e);ctx.stroke()}
+ for(const a of [0,-30,-60,-90,-120]){
+  line(x0,y(a),x1,y(a),"#dce6e1");ctx.fillStyle="#5d726b";ctx.fillText(String(a),x0-8,y(a));
+ }
+ const tick=span/Math.max(2,Math.floor(area/87)),base=10**Math.floor(Math.log10(tick));
+ const step=base*[1,2,5,10].find(z=>z>=tick/base);
+ ctx.textAlign="center";
+ for(let t=Math.ceil(start/step)*step;t<=end;t+=step){
+  if(t===0)continue;
+  line(x(t),y0,x(t),y1,"#e3ebe8");ctx.fillStyle="#59716a";ctx.fillText(String(+t.toFixed(2)),x(t),h-11);
+ }
+ const vals=tracks[i].levels,size=area/vals.length;
+ for(const j of [1,0]){
+  ctx.fillStyle=j?palettes[i]:colors[i];
+  vals.forEach((pair,k)=>{const yy=y(pair[j]);ctx.fillRect(x0+k*size,yy,Math.max(size,.8),y1-yy)});
+ }
+ if(start<=0&&end>=0){
+  ctx.lineWidth=1.5;line(x(0),y0-4,x(0),y1+2,"#ad572e");ctx.fillStyle="#ad572e";ctx.fillText("0",x(0),h-11);
+ }
+ const cursor=x(pos);ctx.lineWidth=1.5;line(cursor,y0,cursor,y1,"#172e30");ctx.lineWidth=1;
+ ctx.fillStyle="#172e30";ctx.beginPath();ctx.arc(cursor,y0-3,3.5,0,Math.PI*2);ctx.fill();
+ const pair=vals[Math.min(vals.length-1,Math.floor((pos-start)/span*vals.length))]||[];
+ v.rms.textContent="RMS "+db(pair[0]);v.peak.textContent="峰值 "+db(pair[1])+" dBFS";
+}
+function render(){
+ seek.value=pos;id("time").textContent=stamp(pos);views.forEach(paint);
+ buttons.forEach((b,i)=>b.setAttribute("aria-pressed",String(i===active)));
+ const a=views[active].audio;
+ play.disabled=!!a.error||a.readyState<1;
+ play.textContent=playing?"暂停":"播放";
+ id("status").textContent=a.error?"音轨无法加载":a.readyState<1?"正在读取":((playing?"正在试听 ":"已选 ")+(active?"B":"A"));
+}
+function stop(){
+ version++;cancelAnimationFrame(frame);
+ const a=views[active].audio;
+ if(playing)pos=clamp(start+a.currentTime*1000);
+ a.pause();playing=false;render();
+}
+function locate(t){
+ pos=clamp(t);const a=views[active].audio;
+ if(a.readyState>=1)a.currentTime=(pos-start)/1000;
+ render();
+}
+async function begin(){
+ const a=views[active].audio;
+ if(a.error||a.readyState<1)return;
+ if(pos>=end-.5)pos=start;
+ const token=++version;
+ a.currentTime=(pos-start)/1000;playing=true;render();
+ function update(){
+  if(token!==version)return;
+  pos=clamp(start+a.currentTime*1000);render();
+  if(a.ended||pos>=end){stop();locate(end);return}
+  frame=requestAnimationFrame(update);
+ }
+ try{await a.play();if(token===version)update()}
+ catch{if(token===version){stop();id("status").textContent="播放失败，请检查音轨"}}
+}
+tracks.forEach((t,i)=>{
+ const fig=add(id("plots"),"figure");fig.style.setProperty("--ink",colors[i]);
+ const cap=add(fig,"figcaption","caption"),desc=add(cap,"div","row");
+ const label=(i?"B":"A")+" · "+t.label;
+ buttons[i].textContent=label;
+ add(desc,"strong","",label);
+ add(desc,"small","",t.rate+" Hz　"+t.channels+" 声道　全段峰值 "+db(t.peak)+" dBFS");
+ const info=add(cap,"div","readout"),rms=add(info,"b"),peak=add(info,"span");
+ const canvas=add(fig,"canvas");canvas.setAttribute("aria-label",label+" 电平包络");
+ const audio=new Audio();audio.preload="auto";views.push({canvas,rms,peak,audio});
+ audio.onloadedmetadata=audio.oncanplay=()=>render();
+ audio.onerror=()=>{if(i===active&&playing)stop();render()};
+ audio.onended=()=>{if(i===active&&playing&&audio.ended){stop();locate(end)}};
+ const src=String(t.url||"");
+ if(/^data:audio\/(?:wav|x-wav|ogg|mpeg|mp4|flac);base64,/i.test(src)||(!/^[a-z][a-z0-9+.-]*:|^[\\/]|[\x00-\x1F]/i.test(src)&&src.trim()))audio.src=src;
+ buttons[i].onclick=()=>{
+  if(i===active)return;
+  const resume=playing;stop();active=i;locate(pos);if(resume)begin();
+ };
+ function move(e){
+  const r=canvas.getBoundingClientRect();locate(start+span*(e.clientX-r.left-50)/Math.max(1,r.width-68));
+ }
+ canvas.onpointerdown=e=>{
+  if(drag||e.button!==0)return;
+  drag={id:e.pointerId,resume:playing};stop();canvas.setPointerCapture(e.pointerId);move(e);
+ };
+ canvas.onpointermove=e=>{if(drag&&drag.id===e.pointerId)move(e)};
+ canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const resume=drag.resume;drag=null;if(resume&&pos<end)begin();
+ };
+});
+play.onclick=()=>playing?stop():begin();
+seek.oninput=()=>locate(Number(seek.value));
+id("back").onclick=()=>locate(clamp(-500));
+window.addEventListener("resize",render);render();
+</script>
+</body>
+</html>

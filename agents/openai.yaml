@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ren'Py 游戏通用测试"
+  short_description: "每轮聚焦一个界面，逐控件做 E2E、对照声画、查漏并记录续测位置"
+  default_prompt: "请用 $renpy-game-qa 按进度每轮只验收一个界面。先看上次记录，本轮逐控件做 E2E、核对原版状态和声画，再独立查漏。只给通过项打 √，保存本页报告和下次起点后收尾。"
